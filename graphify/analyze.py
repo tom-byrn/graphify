@@ -213,12 +213,15 @@ def _is_contains_only_ast_node(G: nx.Graph, node_id: str) -> bool:
     return len(edges) == 1 and edges[0][2].get("relation") == "contains"
 
 
-from graphify.detect import CODE_EXTENSIONS, DOC_EXTENSIONS, PAPER_EXTENSIONS, IMAGE_EXTENSIONS
+from graphify.detect import (
+    CODE_EXTENSIONS, DOC_EXTENSIONS, PAPER_EXTENSIONS, IMAGE_EXTENSIONS,
+    is_dockerfile_path, is_java_spi_path,
+)
 
 
 def _file_category(path: str) -> str:
     ext = ("." + path.rsplit(".", 1)[-1].lower()) if "." in path else ""
-    if ext in CODE_EXTENSIONS:
+    if ext in CODE_EXTENSIONS or is_dockerfile_path(Path(path)) or is_java_spi_path(Path(path)):
         return "code"
     if ext in PAPER_EXTENSIONS:
         return "paper"

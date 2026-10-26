@@ -1,0 +1,13 @@
+# Host adapter configuration
+title = "adapter"
+
+[server]
+host = "0.0.0.0"
+port = 8080
+
+[server.tls]
+enabled = true
+
+[[routes]]
+path = "/api"
+upstream = "backend"

@@ -357,10 +357,12 @@ def _code_span_mention(span: str) -> "tuple[str | None, list[str]] | None":
     if "." in text:
         # ``a.b.Name`` is a qualified symbol; ``setup.py`` and ``README.md``
         # are files. A dotted span whose last segment is a code or document
-        # extension is the latter. Other file-like spans (``pyproject.toml``)
+        # extension is the latter. Other file-like spans (``settings.ini``)
         # classify as a mention and are rejected at resolution, where the
-        # qualifier ``pyproject`` matches no callable's file or owner.
-        if "." + m.group(1) in CODE_EXTENSIONS or "." + m.group(1) in DOC_EXTENSIONS:
+        # qualifier ``settings`` matches no callable's file or owner.
+        # A trailing `()` is a call (``response.xml()``), never a file name.
+        is_call = text.endswith("()")
+        if not is_call and ("." + m.group(1) in CODE_EXTENSIONS or "." + m.group(1) in DOC_EXTENSIONS):
             return None
         return None, text.rstrip("()").split(".")
     return None, [m.group(1)]

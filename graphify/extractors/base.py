@@ -84,6 +84,28 @@ def _make_id(*parts: str) -> str:
     return make_id(*parts)
 
 
+# Owner of a file's own node in ``_claim_id``: equal to nothing but itself.
+_FILE_OWNER = object()
+
+
+def _claim_id(owners: dict[str, object], owner: object, *parts: str) -> str:
+    """Mint the id for ``owner`` from ``parts``, unique among ``owners``.
+
+    ``make_id`` folds punctuation, so distinct names can share an id (the keys
+    ``a.b`` and ``a_b``, or a key named like its own file). A later owner gets
+    an ordinal suffix instead of being dropped or merged into the first; the
+    same owner always gets its id back. Returns ``""`` when ``parts`` normalize
+    to nothing.
+    """
+    base = _make_id(*parts)
+    if not base:
+        return ""
+    nid, n = base, 2
+    while owners.setdefault(nid, owner) != owner:
+        nid, n = f"{base}_{n}", n + 1
+    return nid
+
+
 def _file_stem(path: Path) -> str:
     """Stem used as the node-ID prefix for a file and its symbols.
 
@@ -107,6 +129,12 @@ def _file_stem(path: Path) -> str:
     protects every caller, not just ``_semantic_id_remap`` (#1618)."""
     if not path.name:
         return ""
+    # Files routed by name keep it whole: `Dockerfile.dev` is not `Dockerfile`,
+    # and `com.example.Api` is not `com.example` (#2851). Stripping the "suffix"
+    # gave siblings one stem, so each renamed the other's nodes.
+    from graphify.detect import is_dockerfile_path, is_java_spi_path
+    if is_dockerfile_path(path) or is_java_spi_path(path):
+        return path.as_posix()
     return path.with_suffix("").as_posix()
 
 

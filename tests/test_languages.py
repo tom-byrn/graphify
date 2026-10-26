@@ -1,4 +1,4 @@
-"""Tests for language extractors: Java, C, C++, Ruby, C#, Kotlin, Scala, PHP, Swift, Go, Julia, Fortran, JS/TS, .NET project files, XAML, Robot Framework."""
+"""Tests for language extractors: Java, C, C++, Ruby, C#, Kotlin, Scala, PHP, Swift, Go, Julia, Fortran, JS/TS, .NET project files, XAML, Robot Framework, Java config files (.properties, .toml, .xml)."""
 from __future__ import annotations
 from pathlib import Path
 import pytest
@@ -10,6 +10,7 @@ from graphify.extract import (
     extract_dm, extract_dmi, extract_dmm, extract_dmf,
     extract_powershell, extract_apex, extract_commonlisp, extract_verilog,
     extract_powershell_manifest, extract_robot,
+    extract_properties, extract_toml, extract_xml,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -5894,3 +5895,31 @@ def test_julia_qualified_functor_uses_type_not_variable(tmp_path):
     call_nodes = [n for n in r["nodes"] if n["id"].endswith("_call")]
     # Module-qualified receiver types resolve to the bare type, never the variable.
     assert [n["label"] for n in call_nodes] == ["(Box)()"]
+
+
+# --- Java config files (#2851) ---
+
+def test_properties_fixture_keys():
+    r = extract_properties(FIXTURES / "sample.properties")
+    assert set(_labels(r)) == {
+        "sample.properties", "server.port", "spring.datasource.url",
+        "spring.datasource.driver-class-name", "app.greeting", "app.feature flag",
+    }
+    assert _relations(r) == {"contains"}
+
+
+def test_toml_fixture_tables_and_keys():
+    r = extract_toml(FIXTURES / "sample.toml")
+    assert {"sample.toml", "title", "server", "host", "port", "tls", "enabled",
+            "routes", "path", "upstream"} <= set(_labels(r))
+    node_by_id = {n["id"]: n["label"] for n in r["nodes"]}
+    contains = {(node_by_id[e["source"]], node_by_id[e["target"]]) for e in r["edges"]}
+    assert ("server", "tls") in contains and ("tls", "enabled") in contains
+
+
+def test_xml_fixture_plugin_descriptor():
+    r = extract_xml(FIXTURES / "sample_plugin.xml")
+    assert {"sample_plugin.xml", "idea-plugin", "Sample.Run"} <= set(_labels(r))
+    refs = {(src, tgt) for src, tgt, _ in _references(r)}
+    assert ("idea-plugin", "com.example.SampleService") in refs
+    assert ("Sample.Run", "com.example.RunAction") in refs

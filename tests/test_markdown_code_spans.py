@@ -86,13 +86,16 @@ def test_code_span_mentions_are_classified():
     assert _code_span_mention("pkg.sub.Widget") == (None, ["pkg", "sub", "Widget"])
     assert _code_span_mention("Widget.render()") == (None, ["Widget", "render"])
     # A file-like span with an unknown extension classifies as a mention and
-    # is rejected at resolution, where `pyproject` matches no callable.
-    assert _code_span_mention("pyproject.toml") == (None, ["pyproject", "toml"])
+    # is rejected at resolution, where `settings` matches no callable.
+    assert _code_span_mention("settings.ini") == (None, ["settings", "ini"])
+    # A call is never a file name, even when its last segment is an extension.
+    assert _code_span_mention("response.xml()") == (None, ["response", "xml"])
+    assert _code_span_mention("self.properties()") == (None, ["self", "properties"])
     pinned = ("src/widget.py", ["Widget", "render"])
     assert _code_span_mention("src/widget.py::Widget::render") == pinned
     assert _code_span_mention("src/widget.py::Widget::render()") == pinned
     # Files, commands, expressions and prose are not symbol mentions.
-    for span in ("setup.py", "README.md", "notes.txt", "git revert", "x = 1", "a-b",
+    for span in ("setup.py", "README.md", "notes.txt", "pyproject.toml", "git revert", "x = 1", "a-b",
                  "--flag", "", "src/widget.py"):
         assert _code_span_mention(span) is None, span
 

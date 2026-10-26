@@ -1,0 +1,10 @@
+<idea-plugin>
+  <id>com.example.sampleplugin</id>
+  <name>Sample Plugin</name>
+  <extensions defaultExtensionNs="com.intellij">
+    <applicationService serviceImplementation="com.example.SampleService"/>
+  </extensions>
+  <actions>
+    <action id="Sample.Run" class="com.example.RunAction" text="Run"/>
+  </actions>
+</idea-plugin>

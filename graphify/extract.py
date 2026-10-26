@@ -67,6 +67,11 @@ from graphify.extractors.fortran import _cpp_preprocess, extract_fortran  # noqa
 from graphify.extractors.go import _GO_PREDECLARED_FUNCS, extract_go  # noqa: F401
 from graphify.extractors.json_config import extract_json  # noqa: F401
 from graphify.extractors.yaml_config import extract_yaml  # noqa: F401
+from graphify.extractors.toml_config import extract_toml  # noqa: F401
+from graphify.extractors.properties_config import extract_properties  # noqa: F401
+from graphify.extractors.xml_config import extract_xml  # noqa: F401
+from graphify.extractors.dockerfile import extract_dockerfile  # noqa: F401
+from graphify.extractors.java_spi import extract_java_spi  # noqa: F401
 from graphify.extractors.commonlisp import extract_commonlisp  # noqa: F401
 from graphify.extractors.markdown import extract_markdown, _MD_LINK_INDEX_CACHE  # noqa: F401
 from graphify.extractors.ocaml import extract_ocaml  # noqa: F401
@@ -8766,6 +8771,9 @@ _DISPATCH: dict[str, Any] = {
     ".json": extract_json,
     ".yaml": extract_yaml,
     ".yml": extract_yaml,
+    ".toml": extract_toml,
+    ".properties": extract_properties,
+    ".xml": extract_xml,
     ".tf": extract_terraform,
     ".tfvars": extract_terraform,
     ".hcl": extract_terraform,
@@ -8938,6 +8946,13 @@ def _get_extractor(path: Path) -> Any | None:
     # (#1377). apm.yml would otherwise be a .yml document handled by the LLM.
     if is_package_manifest_path(path):
         return extract_package_manifest
+    # Named by filename, not suffix (#2851): `Dockerfile.fly`, and
+    # `META-INF/services/com.x.Api`, whose "suffix" is part of a class name.
+    from graphify.detect import is_dockerfile_path, is_java_spi_path
+    if is_dockerfile_path(path):
+        return extract_dockerfile
+    if is_java_spi_path(path):
+        return extract_java_spi
     # A project-declared remap (.graphifyrc `language.inc=php`, #2961) wins
     # over every sniff below: the user has said what the extension means in
     # this repo, so a remapped `.h`/`.m` also skips the C++/ObjC probes.
@@ -10261,10 +10276,23 @@ def extract(
     # such references on an FQN-labeled stub first prevents the merge, and
     # import-exact resolution of internal references (#1318/#1744) still applies.
     _java_sel = [(r, p) for r, p in zip(per_file, paths) if effective_suffix(p) == ".java"]
-    if _java_sel:
+    # A batch with no .java of its own (a changed META-INF/services file or
+    # plugin.xml, #2851) still names Java classes; resolve those against the
+    # unchanged Java corpus an incremental rebuild hands over as context.
+    # Gated on such FQN references so an ordinary Java rebuild reads nothing extra.
+    _fqn_refs = any(
+        not n.get("source_file") and "." in str(n.get("label", "")) for n in all_nodes
+    )
+    _java_context = _fqn_refs and any(
+        str(n.get("source_file", "")).endswith(".java") for n in resolution_context_nodes or []
+    )
+    if _java_sel or _java_context:
         try:
             _resolve_java_type_references(
-                [r for r, _ in _java_sel], [p for _, p in _java_sel], all_nodes, all_edges
+                [r for r, _ in _java_sel], [p for _, p in _java_sel], all_nodes, all_edges,
+                root,
+                resolution_context_nodes if _java_context else None,
+                resolution_context_edges if _java_context else None,
             )
         except Exception as exc:
             import logging
@@ -11204,7 +11232,16 @@ def collect_files(target: Path, *, follow_symlinks: bool = False, root: Path | N
         _is_installed_graphify_file,
         _is_noise_dir,
         _load_graphifyignore,
+        is_dockerfile_path,
+        is_java_spi_path,
     )
+
+    def _supported(p: Path) -> bool:
+        suffix = p.suffix
+        return (
+            suffix in _EXTENSIONS or suffix.lower() in _EXTENSIONS
+            or is_dockerfile_path(p) or is_java_spi_path(p)
+        )
     ignore_root = root if root is not None else target
     patterns = _load_graphifyignore(ignore_root)
     # Shared across all _is_ignored calls in this scan so ancestor-directory
@@ -11233,8 +11270,7 @@ def collect_files(target: Path, *, follow_symlinks: bool = False, root: Path | N
             ]
             for fname in filenames:
                 p = dp / fname
-                suffix = p.suffix
-                if (suffix in _EXTENSIONS or suffix.lower() in _EXTENSIONS) and not _ignored(p) and not _is_installed_graphify_file(p) and _resolves_under_root(p, containment_root):
+                if _supported(p) and not _ignored(p) and not _is_installed_graphify_file(p) and _resolves_under_root(p, containment_root):
                     results.append(p)
         return sorted(results)
     # Walk with symlink following + cycle detection
@@ -11254,8 +11290,7 @@ def collect_files(target: Path, *, follow_symlinks: bool = False, root: Path | N
         ]
         for fname in filenames:
             p = dp / fname
-            suffix = p.suffix
-            if (suffix in _EXTENSIONS or suffix.lower() in _EXTENSIONS) and not _ignored(p) and not _is_installed_graphify_file(p) and _resolves_under_root(p, containment_root):
+            if _supported(p) and not _ignored(p) and not _is_installed_graphify_file(p) and _resolves_under_root(p, containment_root):
                 results.append(p)
     return sorted(results)
 

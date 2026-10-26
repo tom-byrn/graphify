@@ -45,7 +45,7 @@ _MANIFEST_PATH = str(out_path("manifest.json"))
 _MTIME_COARSE_S = 2.0
 _MTIME_SUBSECOND_S = 0.05
 
-CODE_EXTENSIONS = {'.py', '.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.ejs', '.ets', '.go', '.rs', '.vb', '.cbl', '.cob', '.cobol', '.cpy', '.java', '.groovy', '.gradle', '.cpp', '.cc', '.cxx', '.c', '.h', '.hpp', '.cu', '.cuh', '.metal', '.rb', '.rake', '.swift', '.kt', '.kts', '.cs', '.scala', '.php', '.lua', '.luau', '.toc', '.zig', '.ps1', '.psm1', '.psd1', '.ex', '.exs', '.m', '.mm', '.ml', '.mli', '.jl', '.vue', '.svelte', '.astro', '.dart', '.v', '.sv', '.svh', '.vh', '.sql', '.r', '.f', '.F', '.f90', '.F90', '.f95', '.F95', '.f03', '.F03', '.f08', '.F08', '.pas', '.pp', '.dpr', '.dpk', '.lpr', '.inc', '.dfm', '.lfm', '.lpk', '.sh', '.bash', '.json', '.yaml', '.yml', '.tf', '.tfvars', '.hcl', '.dm', '.dme', '.dmi', '.dmm', '.dmf', '.sln', '.slnx', '.csproj', '.fsproj', '.vbproj', '.xaml', '.razor', '.cshtml', '.cls', '.trigger', '.lisp', '.cl', '.lsp', '.asd', '.robot', '.resource', '.sol', '.erl', '.hrl', '.escript'}
+CODE_EXTENSIONS = {'.py', '.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.ejs', '.ets', '.go', '.rs', '.vb', '.cbl', '.cob', '.cobol', '.cpy', '.java', '.groovy', '.gradle', '.cpp', '.cc', '.cxx', '.c', '.h', '.hpp', '.cu', '.cuh', '.metal', '.rb', '.rake', '.swift', '.kt', '.kts', '.cs', '.scala', '.php', '.lua', '.luau', '.toc', '.zig', '.ps1', '.psm1', '.psd1', '.ex', '.exs', '.m', '.mm', '.ml', '.mli', '.jl', '.vue', '.svelte', '.astro', '.dart', '.v', '.sv', '.svh', '.vh', '.sql', '.r', '.f', '.F', '.f90', '.F90', '.f95', '.F95', '.f03', '.F03', '.f08', '.F08', '.pas', '.pp', '.dpr', '.dpk', '.lpr', '.inc', '.dfm', '.lfm', '.lpk', '.sh', '.bash', '.json', '.yaml', '.yml', '.toml', '.properties', '.xml', '.tf', '.tfvars', '.hcl', '.dm', '.dme', '.dmi', '.dmm', '.dmf', '.sln', '.slnx', '.csproj', '.fsproj', '.vbproj', '.xaml', '.razor', '.cshtml', '.cls', '.trigger', '.lisp', '.cl', '.lsp', '.asd', '.robot', '.resource', '.sol', '.erl', '.hrl', '.escript'}
 DOC_EXTENSIONS = {'.md', '.mdx', '.qmd', '.skill', '.txt', '.rst', '.html', '.j2', '.jinja', '.jinja2'}
 PAPER_EXTENSIONS = {'.pdf'}
 IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg'}
@@ -535,6 +535,56 @@ def _shebang_file_type(path: Path) -> FileType | None:
     return None
 
 
+# Build and service files whose name, not their suffix, says what they are
+# (#2851). `Dockerfile.fly` has suffix `.fly` and a provider-configuration file
+# is named after the interface it serves (`META-INF/services/com.x.Api`), so a
+# suffix lookup can never route them.
+_KNOWN_SUFFIXES = frozenset(
+    CODE_EXTENSIONS | DOC_EXTENSIONS | PAPER_EXTENSIONS | IMAGE_EXTENSIONS
+    | OFFICE_EXTENSIONS | VIDEO_EXTENSIONS | GOOGLE_WORKSPACE_EXTENSIONS
+)
+
+
+# A Java binary class name: dotted identifiers, `$` allowed for nested types.
+_JAVA_BINARY_NAME_RE = re.compile(r"^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+$")
+
+
+def is_dockerfile_path(path: Path) -> bool:
+    """True for ``Dockerfile``, ``Dockerfile.<variant>``, ``<name>.dockerfile``
+    and ``Containerfile`` (any case).
+
+    ``<variant>`` must not be an extension graphify already reads: BuildKit's
+    own ``dockerfile.go`` is Go, ``Dockerfile.md`` is notes about one, and
+    ``Dockerfile.dockerignore`` is its per-file ignore list.
+    """
+    name = path.name.lower()
+    if name in ("dockerfile", "containerfile") or name.endswith(".dockerfile"):
+        return True
+    suffix = path.suffix.lower()
+    return (
+        name.startswith(("dockerfile.", "containerfile."))
+        and suffix != ".dockerignore"
+        and suffix not in _KNOWN_SUFFIXES
+    )
+
+
+def is_java_spi_path(path: Path) -> bool:
+    """True for a Java ServiceLoader provider-configuration file:
+    ``META-INF/services/<fully.qualified.Interface>``.
+
+    The name must be a binary class name whose last segment is not a known
+    extension, so a ``README.md`` kept in that directory stays a document.
+    """
+    parts = path.parts
+    return (
+        len(parts) >= 3
+        and parts[-2] == "services"
+        and parts[-3] == "META-INF"
+        and bool(_JAVA_BINARY_NAME_RE.match(path.name))
+        and path.suffix not in _KNOWN_SUFFIXES
+    )
+
+
 def classify_file(path: Path) -> FileType | None:
     # Package manifests (apm.yml, pyproject.toml, Cargo.toml, go.mod, pom.xml) are parsed
     # deterministically, so route them to the AST path (CODE) rather than the LLM
@@ -545,6 +595,8 @@ def classify_file(path: Path) -> FileType | None:
         return FileType.CODE
     # Compound extensions must be checked before simple suffix lookup
     if path.name.lower().endswith(".blade.php"):
+        return FileType.CODE
+    if is_dockerfile_path(path) or is_java_spi_path(path):
         return FileType.CODE
     # A project may declare what an ambiguous extension means to it
     # (.graphifyrc `language.inc=php`, #2961); classify by the declared one.

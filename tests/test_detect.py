@@ -3645,7 +3645,8 @@ def test_detect_records_unclassified_extensionless_files(tmp_path):
     (tmp_path / "LICENSE").write_text("MIT License\n")
     res = detect(tmp_path)
     unclassified = sorted(Path(p).name for p in res.get("unclassified", []))
-    assert unclassified == ["Dockerfile", "LICENSE", "Makefile"]
+    # A Dockerfile has its own extractor since #2851.
+    assert unclassified == ["LICENSE", "Makefile"]
     # real code is still classified, not swept into unclassified
     assert any("app.py" in f for f in res["files"].get("code", []))
 

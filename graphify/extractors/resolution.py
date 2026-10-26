@@ -1073,7 +1073,8 @@ def _disambiguate_colliding_node_ids(
     """
     by_id: dict[str, list[dict]] = {}
     for node in nodes:
-        if node.get("type") in ("module", "namespace"):
+        # A Dockerfile base image (#2851) is the same kind of shared anchor.
+        if node.get("type") in ("module", "namespace", "container_image"):
             continue
         nid = node.get("id")
         if isinstance(nid, str) and nid:
@@ -3712,11 +3713,18 @@ def _resolve_go_type_references(
     ]
 
 
+# `package com.example;` at the head of a Java file, after any comments.
+_JAVA_PACKAGE_RE = re.compile(r"^\s*package\s+([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*;", re.M)
+
+
 def _resolve_java_type_references(
     per_file: list[dict],
     paths: list[Path],
     all_nodes: list[dict],
     all_edges: list[dict],
+    root: Path | None = None,
+    resolution_context_nodes: list[dict] | None = None,
+    resolution_context_edges: list[dict] | None = None,
 ) -> None:
     """Re-point dangling Java ``implements``/``inherits`` edges to the real
     definition, using the referencing file's ``import`` statements (+ package)
@@ -3738,6 +3746,12 @@ def _resolve_java_type_references(
     bare-label rewire cannot collapse; references with no import/package facts
     are left untouched so the legacy unique-label rewire keeps handling plain
     same-package/default-package corpora (mirrors the PHP #1923 fix).
+
+    ``resolution_context_nodes``/``_edges`` are an incremental rebuild's
+    unchanged corpus (#2406). They only widen the definition index, so a
+    re-extracted reference (a changed ``META-INF/services`` file, #2851) binds
+    to an unchanged class as it would in a full build; only edges in
+    ``all_edges`` are re-pointed.
     """
     try:
         import tree_sitter_java as tsjava
@@ -3752,6 +3766,30 @@ def _resolve_java_type_references(
     # file's own nodes use (so it matches edge/node source_file exactly).
     pkg_by_file: dict[str, str] = {}
     imports_by_file: dict[str, dict[str, str]] = {}
+    context_nodes = [
+        n for n in resolution_context_nodes or []
+        if str(n.get("source_file", "")).endswith(".java")
+    ]
+    fresh_ids = {n.get("id") for n in all_nodes}
+    context_nodes = [n for n in context_nodes if n.get("id") not in fresh_ids]
+    context_files: dict[str, Path] = {}
+    for n in context_nodes:
+        src = str(n["source_file"])
+        if src not in context_files:
+            src_path = Path(src)
+            if not src_path.is_absolute() and root is not None:
+                src_path = root / src_path
+            context_files[src] = src_path
+    for src, src_path in context_files.items():
+        # Only the package is needed to index a definition by FQN, so a regex
+        # over the file head replaces a full parse of the unchanged corpus.
+        try:
+            with src_path.open("rb") as handle:
+                head = handle.read(64 * 1024).decode("utf-8", errors="replace")
+        except OSError:
+            continue
+        pkg_match = _JAVA_PACKAGE_RE.search(head)
+        pkg_by_file[src] = pkg_match.group(1) if pkg_match else ""
     for path, result in zip(paths, per_file):
         srcs = {n.get("source_file") for n in result.get("nodes", []) if n.get("source_file")}
         if not srcs:
@@ -3789,11 +3827,12 @@ def _resolve_java_type_references(
     # type-like defs with a source. Nested declarations need their containing
     # type path because qualified annotation references preserve it.
     fqn_to_id: dict[str, str] = {}
+    definition_nodes = all_nodes + context_nodes
     node_by_id = {
-        node.get("id"): node for node in all_nodes if node.get("id")
+        node.get("id"): node for node in definition_nodes if node.get("id")
     }
     type_parent_by_id: dict[str, str] = {}
-    for edge in all_edges:
+    for edge in all_edges + list(resolution_context_edges or []):
         if edge.get("relation") != "contains":
             continue
         child = node_by_id.get(edge.get("target"))
@@ -3810,7 +3849,7 @@ def _resolve_java_type_references(
         ):
             type_parent_by_id[child["id"]] = parent["id"]
 
-    for node in all_nodes:
+    for node in definition_nodes:
         label = node.get("label", "")
         src = node.get("source_file", "")
         nid = node.get("id", "")

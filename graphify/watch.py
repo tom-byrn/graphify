@@ -392,6 +392,8 @@ from graphify.detect import (
     IMAGE_EXTENSIONS,
     _load_graphifyignore,
     _is_ignored,
+    is_dockerfile_path,
+    is_java_spi_path,
 )
 from graphify.rcfile import (
     RC_FILENAME,
@@ -402,6 +404,19 @@ from graphify.rcfile import (
 
 _WATCHED_EXTENSIONS = CODE_EXTENSIONS | DOC_EXTENSIONS | PAPER_EXTENSIONS | IMAGE_EXTENSIONS
 _CODE_EXTENSIONS = CODE_EXTENSIONS
+
+
+def _is_code_path(path: Path) -> bool:
+    """Whether a changed path is code, by suffix or by name.
+
+    Dockerfiles and META-INF/services files are routed by name, not suffix
+    (#2851), so a suffix check alone would never see them as code.
+    """
+    return (
+        effective_suffix(path).lower() in _CODE_EXTENSIONS
+        or is_dockerfile_path(path)
+        or is_java_spi_path(path)
+    )
 
 
 def _report_root_label(watch_path: Path) -> str:
@@ -2703,7 +2718,7 @@ def _notify_only(watch_path: Path) -> None:
 
 
 def _has_non_code(changed_paths: list[Path]) -> bool:
-    return any(effective_suffix(p).lower() not in _CODE_EXTENSIONS for p in changed_paths)
+    return any(not _is_code_path(p) for p in changed_paths)
 
 
 def _batch_triggers_rebuild(batch: list[Path]) -> bool:
@@ -2715,7 +2730,7 @@ def _batch_triggers_rebuild(batch: list[Path]) -> bool:
     this, a doc-only deletion batch would sit behind the needs_update flag
     until the next code event or a manual `graphify update` (#2580).
     """
-    has_code = any(effective_suffix(p).lower() in _CODE_EXTENSIONS for p in batch)
+    has_code = any(_is_code_path(p) for p in batch)
     has_deletion = any(not p.exists() for p in batch)
     return has_code or has_deletion
 
@@ -2810,7 +2825,7 @@ def watch(watch_path: Path, debounce: float = 3.0) -> None:
             if ignore_patterns and _is_ignored(path, watch_root_for_ignore, ignore_patterns):
                 return
             set_language_overrides(override_snapshot)
-            if effective_suffix(path).lower() not in _WATCHED_EXTENSIONS:
+            if effective_suffix(path).lower() not in _WATCHED_EXTENSIONS and not _is_code_path(path):
                 return
             try:
                 filter_parts = path.relative_to(watch_root_for_ignore).parts
