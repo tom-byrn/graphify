@@ -424,10 +424,10 @@ def test_anthropic_response_text_falls_back_without_text():
     assert llm._anthropic_response_text(content, default="SENTINEL") == "SENTINEL"
 
 
-# ── replies split across several text blocks (#2910) ─────────────────────────
+# ── replies split across several text blocks ─────────────────────────────────
 # Neither API promises a single text block. Choosing among candidate answers is
-# _parse_llm_json's job, so a reader that keeps one block decides too early: a
-# preamble block ahead of the JSON block used to cost the whole chunk.
+# _parse_llm_json's job, so a reader that keeps one block decides too early and
+# loses an answer that follows a preamble block.
 
 _PREAMBLE = "Here is the extraction:"
 _OTHER_NODE_JSON = json.dumps({

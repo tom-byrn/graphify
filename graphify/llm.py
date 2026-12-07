@@ -1368,10 +1368,9 @@ def _anthropic_response_text(content, default: str | None = None) -> str | None:
     thinking text is omitted). Indexing ``content[0]`` therefore raises or
     yields no text (#2697). Select on the block's type instead of its position.
 
-    The API does not promise a single text block either. Keeping only the first
-    discarded the answer whenever a preamble block came before it (#2910), so
-    every text block is returned and `_parse_llm_json` chooses among them, as it
-    already does for a preamble inside one block.
+    The API does not promise a single text block either, and the answer can
+    follow a preamble block. Every text block is returned so `_parse_llm_json`
+    chooses among them, as it does for a preamble inside one block.
     """
     if not content:
         return default
@@ -1399,8 +1398,7 @@ def _bedrock_response_text(resp: dict, default: str = "") -> str:
     Select on the block's shape instead of its position so this holds
     for any model; a response with a single text block is returned unchanged.
 
-    Every text block is kept, for the reason `_anthropic_response_text` gives
-    (#2910).
+    Every text block is kept, for the reason `_anthropic_response_text` gives.
     """
     content = resp.get("output", {}).get("message", {}).get("content", [])
     if not isinstance(content, list):
