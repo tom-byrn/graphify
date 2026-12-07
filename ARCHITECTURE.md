@@ -380,6 +380,12 @@ an array element, a call argument, an object value, an assignment, a bare statem
 level the edge comes from the file; inside a function body it comes from that callable, as a declared require there
 does. A computed specifier, `require.resolve(...)` and `obj.require(...)` name no known module and give no edge.
 
+A module-level `const`/`let` scalar binding is a node only when the module exports it, either inline
+(`export const X = 1`) or through a clause (`const X = 1; export { X }`, `export { X as Y }`), so a named import of
+it lands on a source-backed node. The node carries the local name; a re-export clause (`export { X } from "./m"`)
+names no local binding and exports nothing here. Destructuring patterns and `var` declarations exported through a
+clause are not split into per-name nodes.
+
 
 ## Semantic provenance during file-node folding
 

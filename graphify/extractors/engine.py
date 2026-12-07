@@ -7341,6 +7341,36 @@ def _js_scan_member_assignments(
             function_bodies.append((m_nid, m_body))
 
 
+def _js_pre_scan_export_clause_names(root_node, source: bytes) -> frozenset[str]:
+    """Local names a JS/TS module exports through a clause: `export { A, B as C }`.
+
+    Returns the LOCAL binding names (`A` and `B` above), because that is what the
+    declaration being exported is called. A re-export (`export { X } from "./m"`)
+    forwards another module's binding and never refers to a local one, so it
+    contributes nothing. Only top-level statements are read: an export clause is
+    not valid anywhere else. Scanned once per file (#2443) so each top-level
+    declaration is an O(1) lookup rather than a rescan of the program.
+    """
+    if root_node is None or root_node.type != "program":
+        return frozenset()
+    names: set[str] = set()
+    for statement in root_node.children:
+        if statement.type != "export_statement":
+            continue
+        if statement.child_by_field_name("source") is not None:
+            continue
+        for clause in statement.children:
+            if clause.type != "export_clause":
+                continue
+            for specifier in clause.named_children:
+                if specifier.type != "export_specifier":
+                    continue
+                name_node = specifier.child_by_field_name("name")
+                if name_node is not None and name_node.type == "identifier":
+                    names.add(_read_text(name_node, source))
+    return frozenset(names)
+
+
 def _js_find_exported_objects(program_node, source: bytes) -> set[str]:
     """Find names of identifiers exported from a JS module (CJS or ESM)."""
     if program_node is None or program_node.type != "program":
@@ -7420,7 +7450,8 @@ def _js_extra_walk(node, source: bytes, file_nid: str, stem: str, str_path: str,
                    scope_parents: dict | None = None,
                    lexical_nids_by_scope: dict | None = None,
                    ts_scopes: _TsCallableScopes | None = None,
-                   decl_node_fn=None, decl_lookup_fn=None) -> bool:
+                   decl_node_fn=None, decl_lookup_fn=None,
+                   clause_exported_names: frozenset[str] = frozenset()) -> bool:
     """Handle lexical_declaration (arrow functions, CJS requires, module-level const literals) for JS/TS. Returns True if handled."""
     def _decl(nid, name, kind, label, line):
         if decl_node_fn is not None:
@@ -7615,10 +7646,15 @@ def _js_extra_walk(node, source: bytes, file_nid: str, stem: str, str_path: str,
                 if child.type == "variable_declarator":
                     value = child.child_by_field_name("value")
                     name_node = child.child_by_field_name("name")
+                    # #2443: `const X = 1; export { X }` exports X exactly as
+                    # `export const X = 1` does, but the declaration's parent
+                    # is the program, so `is_exported` misses it. Without a
+                    # node, a named import of X points at a sourceless stub.
                     is_exported_scalar_binding = (
-                        is_exported
-                        and name_node is not None
+                        name_node is not None
                         and name_node.type == "identifier"
+                        and (is_exported
+                             or _read_text(name_node, source) in clause_exported_names)
                         and bool(normalize_id(_read_text(name_node, source)))
                     )
                     if value and value.type in _JS_FUNCTION_VALUE_TYPES:
@@ -9570,6 +9606,11 @@ def _extract_generic(
     closure_locals_by_body: dict[int, set[str]] = {}
     js_receiver_bindings: dict = {}
     ts_callable_scopes = _TsCallableScopes() if config.ts_module == "tree_sitter_typescript" else None
+    js_clause_exported_names = (
+        _js_pre_scan_export_clause_names(root, source)
+        if config.ts_module in ("tree_sitter_javascript", "tree_sitter_typescript")
+        else frozenset()
+    )
     ts_property_receiver_bindings: dict = {}
     ts_rebound_aliases = None
 
@@ -12625,7 +12666,8 @@ def _extract_generic(
                               js_member_groups=js_member_groups,
                               scope_parents=scope_parents,
                               lexical_nids_by_scope=lexical_nids_by_scope,
-                              ts_scopes=ts_callable_scopes):
+                              ts_scopes=ts_callable_scopes,
+                              clause_exported_names=js_clause_exported_names):
                 return
 
         # TS enum members, and namespace / module containers
