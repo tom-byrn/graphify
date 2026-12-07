@@ -111,7 +111,7 @@ export { HOISTED };
 const NUMBER = 42;
 const STRING = "value";
 let COUNTER = 0;
-const MEMBER = process.env.VALUE;
+const LOGICAL = process.env.VALUE ?? "fallback";
 const RENAMED = 1;
 const HOISTED = 2;
 const internalScalar = 1;
@@ -119,7 +119,7 @@ function helper() {
   const localScalar = 2;
 }
 export { NUMBER, STRING, COUNTER };
-export { MEMBER, RENAMED as PUBLIC_NAME };
+export { LOGICAL, RENAMED as PUBLIC_NAME };
 """,
         encoding="utf-8",
     )
@@ -127,7 +127,7 @@ export { MEMBER, RENAMED as PUBLIC_NAME };
     result = extract_js(source)
     by_label = {node["label"]: node for node in result["nodes"]}
 
-    assert {"NUMBER", "STRING", "COUNTER", "MEMBER", "RENAMED", "HOISTED"} <= set(by_label)
+    assert {"NUMBER", "STRING", "COUNTER", "LOGICAL", "RENAMED", "HOISTED"} <= set(by_label)
     assert "internalScalar" not in by_label
     assert "localScalar" not in by_label
     assert by_label["NUMBER"]["source_location"] == "L3"
@@ -192,3 +192,127 @@ export { CREDIT_RULES, DISCLAIMER_SHORT, MAX, LOCAL as PUBLIC };
     assert {sourced_labels[target] for target in import_targets} == {
         "CREDIT_RULES", "DISCLAIMER_SHORT", "MAX", "LOCAL",
     }
+
+
+@pytest.mark.parametrize("suffix", [".js", ".ts"])
+def test_clause_exported_alias_initializers_emit_no_node(tmp_path, suffix):
+    # `const X = other` only renames a binding. Import resolution already
+    # follows that chain to the real definition; a local node for X would
+    # stand in front of it.
+    source = tmp_path / f"aliases{suffix}"
+    source.write_text(
+        """
+import * as ns from "./impl";
+import { thing } from "./impl";
+const PLAIN = thing;
+const MEMBER = ns.member;
+const COMPUTED = ns["member"];
+const WRAPPED = (thing);
+const REAL = 1;
+export { PLAIN, MEMBER, COMPUTED, WRAPPED, REAL };
+""",
+        encoding="utf-8",
+    )
+
+    result = extract_js(source)
+    labels = {node["label"] for node in result["nodes"]}
+
+    assert "REAL" in labels
+    assert not {"PLAIN", "MEMBER", "COMPUTED", "WRAPPED"} & labels
+
+
+def test_clause_exported_alias_keeps_calls_on_the_real_definition(tmp_path):
+    impl = tmp_path / "impl.ts"
+    impl.write_text(
+        """
+export function fetchUser(id: string) { return id; }
+export class Client { get() { return 1; } }
+""",
+        encoding="utf-8",
+    )
+    index = tmp_path / "index.ts"
+    index.write_text(
+        """
+import { fetchUser as _fetchUser, Client as _Client } from "./impl";
+const fetchUser = _fetchUser;
+const Client = _Client;
+export { fetchUser, Client };
+export function load() { return fetchUser("1"); }
+export function make() { return new Client(); }
+""",
+        encoding="utf-8",
+    )
+    app = tmp_path / "app.ts"
+    app.write_text(
+        """
+import { fetchUser, Client } from "./index";
+export function main() { new Client().get(); return fetchUser("x"); }
+""",
+        encoding="utf-8",
+    )
+
+    result = extract([impl, index, app], cache_root=tmp_path, parallel=False)
+    by_id = {node["id"]: node for node in result["nodes"]}
+
+    def callees(caller_label):
+        return {
+            (by_id[edge["target"]]["label"], by_id[edge["target"]]["source_file"].rsplit("/", 1)[-1])
+            for edge in result["edges"]
+            if edge["relation"] == "calls" and by_id[edge["source"]]["label"] == caller_label
+        }
+
+    assert ("fetchUser()", "impl.ts") in callees("main()")
+    assert ("Client", "impl.ts") in callees("main()")
+    assert callees("load()") == {("fetchUser()", "impl.ts")}
+    assert callees("make()") == {("Client", "impl.ts")}
+
+
+def test_type_only_and_next_line_reexport_clauses_export_no_local_value(tmp_path):
+    # `export type { X }` and `export { type X }` export no value. A re-export
+    # whose `from` sits on the next line parses as a bare clause followed by
+    # stray statements, so it has to be recognised by what follows it.
+    source = tmp_path / "barrel.ts"
+    source.write_text(
+        """
+const TYPE_STATEMENT = 1;
+const TYPE_SPECIFIER = 2;
+const SHADOW = 3;
+const REAL = 4;
+export type { TYPE_STATEMENT };
+export { type TYPE_SPECIFIER, REAL };
+export { SHADOW }
+from "./other";
+""",
+        encoding="utf-8",
+    )
+
+    result = extract_js(source)
+    labels = {node["label"] for node in result["nodes"]}
+
+    assert "REAL" in labels
+    assert not {"TYPE_STATEMENT", "TYPE_SPECIFIER", "SHADOW"} & labels
+
+
+@pytest.mark.parametrize(
+    "type_declaration",
+    [
+        "type Version = typeof Version;",
+        "interface Version { major: number }",
+        "namespace Version { export type T = string; }",
+        "export interface Version { major: number }",
+    ],
+)
+def test_clause_exported_scalar_merged_with_a_type_keeps_the_type_node(tmp_path, type_declaration):
+    # TypeScript merges a value and a type of one name into a single export.
+    # The type already has a node; the scalar must not move it.
+    def version_node(body):
+        source = tmp_path / "version.ts"
+        source.write_text(body, encoding="utf-8")
+        nodes = [node for node in extract_js(source)["nodes"] if node["label"] == "Version"]
+        assert len(nodes) == 1
+        return nodes[0]
+
+    type_only = version_node(f"\n\n{type_declaration}\n")
+    merged = version_node(f'\nconst Version = "1.0";\n{type_declaration}\nexport {{ Version }};\n')
+
+    assert merged == type_only

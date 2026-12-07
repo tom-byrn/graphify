@@ -7341,23 +7341,54 @@ def _js_scan_member_assignments(
             function_bodies.append((m_nid, m_body))
 
 
+_TS_TYPE_SPACE_DECLARATIONS = frozenset({
+    "type_alias_declaration", "interface_declaration", "internal_module", "module",
+})
+
+
 def _js_pre_scan_export_clause_names(root_node, source: bytes) -> frozenset[str]:
-    """Local names a JS/TS module exports through a clause: `export { A, B as C }`.
+    """Local value bindings a JS/TS module exports through a clause: `export { A, B as C }`.
 
     Returns the LOCAL binding names (`A` and `B` above), because that is what the
-    declaration being exported is called. A re-export (`export { X } from "./m"`)
-    forwards another module's binding and never refers to a local one, so it
-    contributes nothing. Only top-level statements are read: an export clause is
-    not valid anywhere else. Scanned once per file (#2443) so each top-level
-    declaration is an O(1) lookup rather than a rescan of the program.
+    declaration being exported is called. Three clause forms export no local
+    value and contribute nothing:
+
+    - a re-export (`export { X } from "./m"`) forwards another module's binding;
+    - `export type { X }` and `export { type X }` export a type only;
+    - a re-export whose `from` starts the next line. The grammar reads that as
+      a bare clause followed by a stray `from` statement, so it is recognised
+      by that next statement rather than by a `source` field.
+
+    A name the module also declares as a type, interface or namespace is left
+    out: TypeScript merges the two declarations into one exported name, which
+    already has a node, and that node keeps its own location.
+
+    Only top-level statements are read: an export clause is not valid anywhere
+    else. Scanned once per file (#2443) so each top-level declaration is an
+    O(1) lookup rather than a rescan of the program.
     """
     if root_node is None or root_node.type != "program":
         return frozenset()
     names: set[str] = set()
+    type_space_names: set[str] = set()
     for statement in root_node.children:
+        for declaration in (statement, *statement.named_children):
+            if declaration.type in _TS_TYPE_SPACE_DECLARATIONS:
+                declared = declaration.child_by_field_name("name")
+                if declared is not None:
+                    type_space_names.add(_read_text(declared, source))
         if statement.type != "export_statement":
             continue
         if statement.child_by_field_name("source") is not None:
+            continue
+        if any(child.type == "type" for child in statement.children):
+            continue
+        following = statement.next_named_sibling
+        if (
+            following is not None
+            and following.type == "expression_statement"
+            and _read_text(following, source).strip() == "from"
+        ):
             continue
         for clause in statement.children:
             if clause.type != "export_clause":
@@ -7365,10 +7396,21 @@ def _js_pre_scan_export_clause_names(root_node, source: bytes) -> frozenset[str]
             for specifier in clause.named_children:
                 if specifier.type != "export_specifier":
                     continue
+                if any(child.type == "type" for child in specifier.children):
+                    continue
                 name_node = specifier.child_by_field_name("name")
                 if name_node is not None and name_node.type == "identifier":
                     names.add(_read_text(name_node, source))
-    return frozenset(names)
+    return frozenset(names - type_space_names)
+
+
+def _js_value_is_alias(value) -> bool:
+    """True when an initializer only renames another binding: `other`, `ns.member`, `ns["member"]`."""
+    while value is not None and value.type in ("parenthesized_expression", "non_null_expression"):
+        value = value.named_children[0] if value.named_children else None
+    return value is not None and value.type in (
+        "identifier", "member_expression", "subscript_expression",
+    )
 
 
 def _js_find_exported_objects(program_node, source: bytes) -> set[str]:
@@ -7650,11 +7692,15 @@ def _js_extra_walk(node, source: bytes, file_nid: str, stem: str, str_path: str,
                     # `export const X = 1` does, but the declaration's parent
                     # is the program, so `is_exported` misses it. Without a
                     # node, a named import of X points at a sourceless stub.
+                    # An alias (`const X = imported`) is excluded: import
+                    # resolution already follows it to the real definition,
+                    # and a local node for X would stand in front of that.
                     is_exported_scalar_binding = (
                         name_node is not None
                         and name_node.type == "identifier"
                         and (is_exported
-                             or _read_text(name_node, source) in clause_exported_names)
+                             or (_read_text(name_node, source) in clause_exported_names
+                                 and not _js_value_is_alias(value)))
                         and bool(normalize_id(_read_text(name_node, source)))
                     )
                     if value and value.type in _JS_FUNCTION_VALUE_TYPES:
