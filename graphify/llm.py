@@ -1361,27 +1361,33 @@ def _parse_llm_json(raw: str) -> dict:
 
 
 def _anthropic_response_text(content, default: str | None = None) -> str | None:
-    """Return the first Anthropic content block that carries text.
+    """Return the text of an Anthropic reply: its text blocks, one per line.
 
     Current Claude models emit a ``ThinkingBlock`` ahead of the ``TextBlock``
     when extended thinking is enabled (including the default-on path where the
     thinking text is omitted). Indexing ``content[0]`` therefore raises or
     yields no text (#2697). Select on the block's type instead of its position.
+
+    The API does not promise a single text block either. Keeping only the first
+    discarded the answer whenever a preamble block came before it (#2910), so
+    every text block is returned and `_parse_llm_json` chooses among them, as it
+    already does for a preamble inside one block.
     """
     if not content:
         return default
+    texts = []
     for block in content:
         block_type = getattr(block, "type", None)
         if block_type is not None and block_type != "text":
             continue
         text = getattr(block, "text", None)
         if isinstance(text, str) and text.strip():
-            return text
-    return default
+            texts.append(text)
+    return "\n".join(texts) if texts else default
 
 
 def _bedrock_response_text(resp: dict, default: str = "") -> str:
-    """Return the first Converse content block that carries text.
+    """Return the text of a Converse reply: its text blocks, one per line.
 
     Converse returns ``output.message.content`` as a list of blocks, and the
     API does not promise a text block is first: reasoning-capable models emit a
@@ -1391,18 +1397,22 @@ def _bedrock_response_text(resp: dict, default: str = "") -> str:
     costs the chunk a round of retries before it is failed (before #2880 it was
     reclassified as truncation and bisected, which could not converge at all).
     Select on the block's shape instead of its position so this holds
-    for any model; a response whose first block is already text is unaffected.
+    for any model; a response with a single text block is returned unchanged.
+
+    Every text block is kept, for the reason `_anthropic_response_text` gives
+    (#2910).
     """
     content = resp.get("output", {}).get("message", {}).get("content", [])
     if not isinstance(content, list):
         return default
+    texts = []
     for block in content:
         if not isinstance(block, dict):
             continue
         text = block.get("text")
         if isinstance(text, str) and text.strip():
-            return text
-    return default
+            texts.append(text)
+    return "\n".join(texts) if texts else default
 
 
 def _response_is_hollow(raw_content: str | None, parsed: dict) -> bool:
