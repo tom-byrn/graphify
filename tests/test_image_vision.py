@@ -242,12 +242,12 @@ def test_no_images_is_byte_identical(tmp_path):
 
 # ── fake SDK modules ──────────────────────────────────────────────────────────
 
-def _fake_anthropic(monkeypatch, captured):
+def _fake_anthropic(monkeypatch, captured, content=None):
     class _Messages:
         def create(self, **kw):
             captured.update(kw)
             return SimpleNamespace(
-                content=[SimpleNamespace(text=_NODE_JSON)],
+                content=content or [SimpleNamespace(text=_NODE_JSON)],
                 usage=SimpleNamespace(input_tokens=5, output_tokens=7),
                 stop_reason="end_turn",
             )
@@ -270,12 +270,12 @@ def _fake_openai(monkeypatch, captured):
     monkeypatch.setitem(sys.modules, "openai", mod)
 
 
-def _fake_boto3(monkeypatch, captured):
+def _fake_boto3(monkeypatch, captured, content=None):
     class _Client:
         def converse(self, **kw):
             captured.update(kw)
             return {
-                "output": {"message": {"content": [{"text": _NODE_JSON}]}},
+                "output": {"message": {"content": content or [{"text": _NODE_JSON}]}},
                 "usage": {"inputTokens": 1, "outputTokens": 2},
                 "stopReason": "end_turn",
             }
@@ -424,16 +424,76 @@ def test_anthropic_response_text_falls_back_without_text():
     assert llm._anthropic_response_text(content, default="SENTINEL") == "SENTINEL"
 
 
-def test_anthropic_response_text_returns_first_text_block_not_concatenation():
-    """Locks the first-wins semantics: graphify's claude calls return a single
-    JSON payload, so the helper must return the FIRST text block, never
-    concatenate multiple (which would corrupt the JSON)."""
-    content = [
-        SimpleNamespace(type="thinking", thinking="planning"),
+# ── replies split across several text blocks (#2910) ─────────────────────────
+# Neither API promises a single text block. Choosing among candidate answers is
+# _parse_llm_json's job, so a reader that keeps one block decides too early: a
+# preamble block ahead of the JSON block used to cost the whole chunk.
+
+_PREAMBLE = "Here is the extraction:"
+_OTHER_NODE_JSON = json.dumps({
+    "nodes": [{"id": "y", "label": "M", "file_type": "image", "source_file": "b.png"}],
+    "edges": [],
+    "hyperedges": [],
+})
+
+
+def _read_anthropic(*texts):
+    return llm._anthropic_response_text([SimpleNamespace(type="text", text=t) for t in texts])
+
+
+def _read_bedrock(*texts):
+    return llm._bedrock_response_text(_bedrock_resp([{"text": t} for t in texts]))
+
+
+_BOTH_READERS = pytest.mark.parametrize("read", [_read_anthropic, _read_bedrock])
+
+
+def _node_ids(text):
+    return [n["id"] for n in llm._parse_llm_json(text)["nodes"]]
+
+
+@_BOTH_READERS
+def test_response_text_keeps_answer_after_preamble_block(read):
+    assert _node_ids(read(_PREAMBLE, _NODE_JSON)) == ["x"]
+
+
+@_BOTH_READERS
+@pytest.mark.parametrize("trailing", [
+    '{"nodes": [], "edges": []}',
+    "Let me know if you need anything else.",
+])
+def test_response_text_answer_survives_trailing_block(read, trailing):
+    assert _node_ids(read(_NODE_JSON, trailing)) == ["x"]
+
+
+@_BOTH_READERS
+def test_response_text_two_different_answers_are_refused_not_first_wins(read):
+    """Same rule _parse_llm_json applies inside one block: caching only the
+    first of two independent fragments would record missing content as complete."""
+    assert _node_ids(read(_NODE_JSON, _OTHER_NODE_JSON)) == []
+
+
+@_BOTH_READERS
+def test_response_text_puts_each_block_on_its_own_line(read):
+    # The dedup tiebreaker reads its reply line by line ("1. yes").
+    assert read("Verdicts:", "1. yes", "2. no").splitlines() == ["Verdicts:", "1. yes", "2. no"]
+
+
+def test_call_claude_recovers_answer_after_preamble_block(monkeypatch):
+    _fake_anthropic(monkeypatch, {}, content=[
+        SimpleNamespace(type="text", text=_PREAMBLE),
         SimpleNamespace(type="text", text=_NODE_JSON),
-        SimpleNamespace(type="text", text='{"nodes": [], "edges": []}'),
-    ]
-    assert llm._anthropic_response_text(content) == _NODE_JSON
+    ])
+    result = llm._call_claude("k", "claude-opus-4-6", "CORPUS")
+    assert [n["id"] for n in result["nodes"]] == ["x"]
+    assert result["finish_reason"] == "stop"
+
+
+def test_call_bedrock_recovers_answer_after_preamble_block(monkeypatch):
+    _fake_boto3(monkeypatch, {}, content=[{"text": _PREAMBLE}, {"text": _NODE_JSON}])
+    result = llm._call_bedrock("model", "CORPUS")
+    assert [n["id"] for n in result["nodes"]] == ["x"]
+    assert result["finish_reason"] == "stop"
 
 
 def test_call_claude_parses_thinking_model_response(tmp_path, monkeypatch):
